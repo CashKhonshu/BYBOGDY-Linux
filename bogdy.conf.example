@@ -1,0 +1,24 @@
+# bybogdy-linux settings. install.sh copies this to ~/.config/bybogdy-linux/bogdy.conf.
+# Shell syntax: KEY="value".
+
+# Where the Proton prefix and launcher .exe live.
+BOGDY_HOME="$HOME/.local/share/bybogdy-linux"
+
+# Which Proton runs the launcher:
+#   GE-Proton          latest GE-Proton (umu downloads and updates it)  [default, tested]
+#   UMU-Proton         umu's own Proton build
+#   GE-Proton11-18     a specific GE release (umu downloads it if missing)
+#   "Proton 10.0"      an installed build by folder name; list them with: bogdy proton
+#   /path/to/proton    a full path to a Proton folder
+PROTON="GE-Proton"
+
+# 1 = Proton's native Wayland driver (no XWayland). Needs Proton 10+ / GE-Proton 10+.
+# Leave 0 on X11 or if the window misbehaves.
+WAYLAND=0
+
+# 1 = HDR output. Needs WAYLAND=1 and a compositor with HDR support.
+HDR=0
+
+# Extra environment variables for Proton, space separated, e.g.
+#   EXTRA_ENV="PROTON_LOG=1 DXVK_HUD=fps"
+EXTRA_ENV=""

@@ -1,0 +1,157 @@
+#!/usr/bin/env bash
+# bogdy - run the VIctory Bogdy launcher (Windows) on Linux through Proton via umu-launcher.
+set -euo pipefail
+
+CONF_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/bybogdy-linux"
+CONF_FILE="$CONF_DIR/bogdy.conf"
+
+# Defaults; bogdy.conf and the environment override them.
+BOGDY_HOME="${XDG_DATA_HOME:-$HOME/.local/share}/bybogdy-linux"
+PROTON="GE-Proton"
+WAYLAND=0
+HDR=0
+EXTRA_ENV=""
+# shellcheck disable=SC1090
+[ -f "$CONF_FILE" ] && . "$CONF_FILE"
+BOGDY_HOME="${BOGDY_HOME_OVERRIDE:-$BOGDY_HOME}"
+
+PREFIX="$BOGDY_HOME/prefix"
+EXE="$BOGDY_HOME/VIctory-Bogdy-Launcher.exe"
+APPDATA="$PREFIX/drive_c/users/steamuser/AppData/Local/VIctoryBogdy"
+LAUNCHER_CONFIG="$APPDATA/launcher/config.json"
+TITLE_ID="7952987A"
+SAVES="$APPDATA/data/$TITLE_ID/saves"
+
+die() { echo "bogdy: $*" >&2; exit 1; }
+
+# Places Steam and distros keep Proton builds.
+proton_dirs() {
+  local d
+  for d in \
+    "$HOME/.local/share/Steam/compatibilitytools.d" \
+    "$HOME/.steam/root/compatibilitytools.d" \
+    "$HOME/.var/app/com.valvesoftware.Steam/data/Steam/compatibilitytools.d" \
+    /usr/share/steam/compatibilitytools.d \
+    "$HOME/.local/share/Steam/steamapps/common" \
+    "$HOME/.steam/root/steamapps/common" \
+    "$HOME/.var/app/com.valvesoftware.Steam/data/Steam/steamapps/common"; do
+    [ -d "$d" ] && echo "$d"
+  done
+}
+
+list_proton() {
+  local d p
+  while read -r d; do
+    for p in "$d"/*/; do
+      [ -x "${p}proton" ] && echo "$(basename "$p")	${p%/}"
+    done
+  done < <(proton_dirs) | sort -t$'\t' -u -k1,1
+}
+
+# PROTON may be a path, an installed build's name, or anything umu-run understands
+# (GE-Proton = latest GE, UMU-Proton, or a GE tag it downloads, e.g. GE-Proton11-18).
+resolve_proton() {
+  case "$PROTON" in
+    /*) [ -x "$PROTON/proton" ] || die "no proton script in $PROTON"; echo "$PROTON"; return ;;
+  esac
+  local hit
+  hit="$(list_proton | awk -F'\t' -v n="$PROTON" '$1==n {print $2; exit}')"
+  echo "${hit:-$PROTON}"
+}
+
+run_env() {
+  command -v umu-run >/dev/null || die "umu-run not found; run install.sh or install umu-launcher"
+  export WINEPREFIX="$PREFIX" GAMEID=umu-default PROTONPATH
+  PROTONPATH="$(resolve_proton)"
+  if [ "$WAYLAND" = 1 ]; then export PROTON_ENABLE_WAYLAND=1; fi
+  if [ "$HDR" = 1 ]; then export PROTON_ENABLE_HDR=1 ENABLE_HDR_WSI=1; fi
+  local kv
+  for kv in $EXTRA_ENV; do export "${kv?}"; done
+}
+
+# Linux path -> path the launcher sees inside Wine (Z: is the Linux root).
+winpath() { local p; p="$(readlink -f "$1")"; echo "Z:${p//\//\\}"; }
+
+set_json() { # key value
+  [ -f "$LAUNCHER_CONFIG" ] || die "no launcher config yet: start the launcher once with 'bogdy', close it, then retry"
+  cp "$LAUNCHER_CONFIG" "$LAUNCHER_CONFIG.bak"
+  python3 - "$LAUNCHER_CONFIG" "$1" "$2" <<'EOF'
+import json, sys
+path, key, value = sys.argv[1:]
+with open(path) as f:
+    data = json.load(f)
+data[key] = value
+with open(path, "w") as f:
+    json.dump(data, f, indent=2)
+EOF
+  echo "$1 = $2"
+}
+
+launcher_running() { pgrep -f 'VIctory-Bogdy-Launcher\.exe|victory-amd\.exe' >/dev/null; }
+
+cmd_game_dir() {
+  local dir="${1:?usage: bogdy game-dir <folder with game_scarlett_master.exe, or the exe>}"
+  [ -f "$dir" ] && dir="$(dirname "$dir")"
+  [ -f "$dir/game_scarlett_master.exe" ] || die "$dir has no game_scarlett_master.exe"
+  launcher_running && die "close the launcher first, it rewrites its config on exit"
+  set_json game_dir "$(winpath "$dir")"
+}
+
+cmd_import_saves() {
+  local src="${1:?usage: bogdy import-saves <saves folder, or a folder that contains data/$TITLE_ID/saves>}"
+  if [ "$(basename "$src")" != saves ]; then
+    src="$(find "$src" -maxdepth 6 -type d -path "*/data/$TITLE_ID/saves" -print -quit)"
+    [ -n "$src" ] || die "no data/$TITLE_ID/saves under ${1}"
+  fi
+  launcher_running && die "close the launcher and the game first"
+  mkdir -p "$(dirname "$SAVES")"
+  if [ -d "$SAVES" ]; then
+    local bak
+    bak="$SAVES.bak-$(date +%Y%m%d-%H%M%S)"
+    mv "$SAVES" "$bak"
+    echo "old saves kept in $bak"
+  fi
+  cp -r --no-preserve=ownership "$src" "$SAVES"
+  diff -rq "$src" "$SAVES" >/dev/null || die "copy differs from source"
+  echo "imported $src -> $SAVES"
+}
+
+usage() {
+  cat <<EOF
+usage: bogdy [command]
+
+  (none)                 start the launcher
+  game-dir <path>        set the game folder (works around the broken folder picker)
+  import-saves <path>    copy saves in (e.g. from a Windows install); old saves are backed up
+  proton                 list installed Proton builds and show which one is used
+  winetricks <verbs>     run winetricks in the launcher's prefix
+  logs                   show the newest emulator runtime log
+  info                   print paths and settings
+
+Settings: $CONF_FILE
+EOF
+}
+
+case "${1:-run}" in
+  run)
+    [ -f "$EXE" ] || die "launcher not installed; run install.sh"
+    run_env
+    cd "$BOGDY_HOME"
+    exec umu-run "$EXE" "${@:2}" ;;
+  game-dir) cmd_game_dir "${2:-}" ;;
+  import-saves) cmd_import_saves "${2:-}" ;;
+  proton)
+    list_proton | column -t -s $'\t'
+    echo; echo "PROTON=$PROTON -> $(resolve_proton)" ;;
+  winetricks) shift; run_env; exec umu-run winetricks "$@" ;;
+  logs)
+    f="$(ls -t "$APPDATA"/amd-preload-v1/logs/*-runtime.log 2>/dev/null | head -1)"
+    [ -n "$f" ] || die "no runtime log yet"
+    sed 's/\x1b\[[0-9;]*m//g' "$f" | grep -E 'fps,|hitch|WARN|ERROR' | tail -40 ;;
+  info)
+    printf '%s\n' "home      $BOGDY_HOME" "prefix    $PREFIX" "launcher  $EXE" \
+      "config    $LAUNCHER_CONFIG" "saves     $SAVES" "proton    $PROTON -> $(resolve_proton)" \
+      "wayland   $WAYLAND" "hdr       $HDR" ;;
+  -h|--help|help) usage ;;
+  *) usage; exit 1 ;;
+esac
