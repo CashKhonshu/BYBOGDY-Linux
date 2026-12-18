@@ -51,11 +51,11 @@ die() { echo "install: $*" >&2; exit 1; }
 
 say "Checking dependencies"
 missing=""
-for c in umu-run python3 curl; do command -v "$c" >/dev/null || missing="$missing $c"; done
+for c in umu-run python3 curl unzip; do command -v "$c" >/dev/null || missing="$missing $c"; done
 if [ -n "$missing" ]; then
   echo "missing:$missing"
-  echo "  Arch:          sudo pacman -S umu-launcher python curl"
-  echo "  Fedora:        sudo dnf install umu-launcher python3 curl"
+  echo "  Arch:          sudo pacman -S umu-launcher python curl unzip"
+  echo "  Fedora:        sudo dnf install umu-launcher python3 curl unzip"
   echo "  Debian/Ubuntu: get umu-launcher from https://github.com/Open-Wine-Components/umu-launcher/releases"
   exit 1
 fi
@@ -114,6 +114,7 @@ fi
 say "Done"
 cat <<EOF
 Start it with:  bogdy        (or from your app menu)
+Install a game build with:  bogdy install-version v2.7.0   (or use the launcher's Versions tab)
 Then, if the in-app folder picker won't accept your game folder, close the launcher and run:
   bogdy game-dir /path/to/folder/with/game_scarlett_master.exe
 EOF

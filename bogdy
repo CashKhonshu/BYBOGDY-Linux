@@ -65,6 +65,9 @@ run_env() {
   PROTONPATH="$(resolve_proton)"
   if [ "$WAYLAND" = 1 ]; then export PROTON_ENABLE_WAYLAND=1; fi
   if [ "$HDR" = 1 ]; then export PROTON_ENABLE_HDR=1 ENABLE_HDR_WSI=1; fi
+  # Mesa's default ~1 GiB shader cache is too small for this game, so its shaders get dropped
+  # and recompiled (upstream's linux/play.sh uses the same 10G). Only caps disk use.
+  export MESA_SHADER_CACHE_MAX_SIZE="${MESA_SHADER_CACHE_MAX_SIZE:-10G}"
   local kv
   for kv in $EXTRA_ENV; do export "${kv?}"; done
 }
@@ -116,6 +119,51 @@ cmd_import_saves() {
   echo "imported $src -> $SAVES"
 }
 
+RELEASES="https://git.victorybogdy.com/victory-bogdy/victory-bogdy/releases/download"
+
+# Install a game build into the launcher's versions folder and select it. Takes a release tag
+# (downloaded, split .zip.001.. parts or a single .zip) or local .zip / .zip.001 files.
+cmd_install_version() {
+  local variant="${VARIANT:-x86-64-v3}" tag="" work zip
+  [ $# -gt 0 ] || die "usage: bogdy install-version <vX.Y.Z | file.zip | file.zip.001 ...>"
+  [ "$variant" != x86-64-v3 ] || grep -qw avx2 /proc/cpuinfo || echo "warning: this CPU has no AVX2; x86-64-v3 builds need it (set VARIANT=...)" >&2
+  command -v unzip >/dev/null || die "unzip not found"
+  launcher_running && die "close the launcher and the game first"
+  work="$BOGDY_HOME/downloads"
+  mkdir -p "$work"
+  zip="$work/install.zip"
+  if [[ $1 =~ ^v[0-9]+(\.[0-9]+)+$ ]]; then
+    tag="$1"
+    local base="$RELEASES/$tag/victory-bogdy-$tag-windows-x64-$variant.zip" i=1 part
+    : > "$zip"
+    while part="$(printf '%03d' "$i")" && curl -fsL --http1.1 --retry 5 --retry-all-errors -o "$zip.part" "$base.$part"; do
+      echo "downloaded part $part"; cat "$zip.part" >> "$zip"; i=$((i + 1))
+    done
+    if [ "$i" = 1 ]; then
+      curl -fL --http1.1 --retry 5 --retry-all-errors -o "$zip" "$base" || die "no release at $base(.001)"
+    fi
+    rm -f "$zip.part"
+  else
+    local f
+    for f in "$@"; do [ -f "$f" ] || die "no such file: $f"; done
+    # Parts sort into the right order by their .001 .002 suffix.
+    cat "$@" > "$zip"
+    tag="$(basename "$1" | grep -oE 'v[0-9]+(\.[0-9]+)+' | head -1)"
+    [ -n "$tag" ] || die "can't read a version (vX.Y.Z) from the file name $1"
+  fi
+  unzip -tq "$zip" >/dev/null || die "the zip is damaged or incomplete (all parts given, in order?)"
+  unzip -p "$zip" build-info.json >/dev/null 2>&1 || die "this zip is not a VIctory Bogdy build (no build-info.json)"
+  local dest="$APPDATA/launcher/versions/$tag"
+  rm -rf "$dest.new"
+  mkdir -p "$dest.new"
+  unzip -q "$zip" -d "$dest.new"
+  if [ -d "$dest" ]; then rm -rf "$dest.old"; mv "$dest" "$dest.old"; fi
+  mv "$dest.new" "$dest"
+  rm -rf "$dest.old" "$zip"
+  echo "installed $tag -> $dest"
+  set_json selected "$tag"
+}
+
 usage() {
   cat <<EOF
 usage: bogdy [command]
@@ -123,6 +171,8 @@ usage: bogdy [command]
   (none)                 start the launcher
   game-dir <path>        set the game folder (works around the broken folder picker)
   import-saves <path>    copy saves in (e.g. from a Windows install); old saves are backed up
+  install-version <vX.Y.Z | zip files...>
+                         install a game build (e.g. v2.7.0) and select it in the launcher
   proton                 list installed Proton builds and show which one is used
   winetricks <verbs>     run winetricks in the launcher's prefix
   logs                   show the newest emulator runtime log
@@ -140,6 +190,7 @@ case "${1:-run}" in
     exec umu-run "$EXE" "${@:2}" ;;
   game-dir) cmd_game_dir "${2:-}" ;;
   import-saves) cmd_import_saves "${2:-}" ;;
+  install-version) shift; cmd_install_version "$@" ;;
   proton)
     list_proton | column -t -s $'\t'
     echo; echo "PROTON=$PROTON -> $(resolve_proton)" ;;
